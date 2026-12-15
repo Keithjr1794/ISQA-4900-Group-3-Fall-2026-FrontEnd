@@ -1,7 +1,5 @@
-
 import { createRouter, createWebHistory } from 'vue-router'
 
-import APIService from '../api/APIService.js'
 import { useAuthStore } from '../store/AuthStore.js'
 
 import Home from '../components/Home.vue'
@@ -54,45 +52,45 @@ const routes = [
     path: '/admin/dashboard',
     name: 'AdminDashboard',
     component: AdminDashboard,
-    meta: { requiresAuth: true, requiresAdmin: true },
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+    },
   },
   {
     path: '/admin/restaurants',
     name: 'AdminRestaurants',
     component: AdminRestaurants,
-    meta: { requiresAuth: true, requiresAdmin: true },
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+    },
   },
   {
     path: '/admin/categories',
     name: 'AdminCategories',
     component: AdminCategories,
-    meta: { requiresAuth: true, requiresAdmin: true },
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+    },
   },
   {
     path: '/admin/reviews',
     name: 'AdminReviews',
     component: AdminReviews,
-    meta: { requiresAuth: true, requiresAdmin: true },
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+    },
   },
   {
     path: '/admin/users',
     name: 'admin-users',
     component: AdminUsers,
-    meta: { requiresAuth: true, requiresAdmin: true },
-    async beforeEnter() {
-      try {
-        const { data } = await APIService.getCurrentUser()
-
-        if (data.is_staff === true) {
-          return true
-        }
-      } catch (error) {
-        if (error.response?.status === 401) {
-          return { name: 'Auth' }
-        }
-      }
-
-      return { name: 'Home' }
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
     },
   },
 ]
@@ -105,11 +103,17 @@ const router = createRouter({
 router.beforeEach((to) => {
   const authStore = useAuthStore()
 
-  if (to.meta.requiresAuth && !authStore.isAuthenticated) {
+  if (
+    to.meta.requiresAuth &&
+    !authStore.isAuthenticated
+  ) {
     return { name: 'Auth' }
   }
 
-  if (to.meta.requiresAdmin && !authStore.user?.is_staff) {
+  if (
+    to.meta.requiresAdmin &&
+    authStore.user?.is_superuser !== true
+  ) {
     return { name: 'Home' }
   }
 })

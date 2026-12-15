@@ -12,6 +12,7 @@ const restaurants = ref([])
 const categories = ref([])
 const selectedCategory = ref('')
 const search = ref('')
+const sortOrder = ref('name,id')
 const loading = ref(false)
 const error = ref('')
 const categoryError = ref('')
@@ -33,6 +34,13 @@ const savingPlace = ref(false)
 const saveError = ref('')
 const saveSuccess = ref('')
 
+const showRestaurantForm = ref(false)
+const restaurantForm = ref(emptyRestaurant())
+const restaurantSubmitting = ref(false)
+const restaurantFormError = ref('')
+const deletingRestaurant = ref(false)
+const deleteFailure = ref(null)
+
 let restaurantRequest = 0
 let reviewRequest = 0
 
@@ -53,15 +61,31 @@ const alreadyReviewed = computed(() =>
   )
 )
 
+const canDeleteRestaurant = computed(() => {
+  const user = authStore.user
+  const restaurant = selectedRestaurant.value
+
+  return Boolean(
+    user &&
+    restaurant &&
+    (
+      user.is_superuser ||
+      restaurant.created_by === user.id
+    )
+  )
+})
+
 async function collectResults(response) {
-  if (Array.isArray(response.data)) return response.data
+  if (Array.isArray(response.data)) {
+    return response.data
+  }
 
   const results = [...(response.data.results ?? [])]
   let next = response.data.next
 
   while (next) {
     const page = await axios.get(next, {
-      headers: APIService.getAuthHeaders()
+      headers: APIService.getAuthHeaders(),
     })
 
     results.push(...(page.data.results ?? []))
@@ -79,10 +103,21 @@ function getErrorMessage(err, fallback) {
   const data = err.response?.data
 
   if (data && typeof data === 'object') {
-    return Object.values(data).flat().map(String).join(' ')
+    return Object.values(data)
+      .flat()
+      .map(String)
+      .join(' ')
   }
 
   return fallback
+}
+
+function formatRating(value) {
+  const rating = Number(value)
+
+  return Number.isFinite(rating)
+    ? rating.toFixed(1)
+    : '0.0'
 }
 
 async function loadRestaurants() {
@@ -91,7 +126,9 @@ async function loadRestaurants() {
   loading.value = true
   error.value = ''
 
-  const params = {}
+  const params = {
+    ordering: sortOrder.value,
+  }
 
   if (selectedCategory.value) {
     params.category = selectedCategory.value
@@ -123,6 +160,8 @@ async function loadRestaurants() {
 }
 
 async function loadCategories() {
+  categoryError.value = ''
+
   try {
     const response = await APIService.getCategories()
     categories.value = await collectResults(response)
@@ -139,6 +178,7 @@ function selectCategory(id) {
 function clearFilters() {
   search.value = ''
   selectedCategory.value = ''
+  sortOrder.value = 'name,id'
   loadRestaurants()
 }
 
@@ -151,6 +191,7 @@ function resetActions() {
   reviewSuccess.value = ''
   saveError.value = ''
   saveSuccess.value = ''
+  deleteFailure.value = null
 }
 
 function openRestaurant(restaurant) {
@@ -225,15 +266,19 @@ async function submitReview() {
     await APIService.addReview({
       restaurant: restaurantId,
       rating: Number(reviewRating.value),
-      comment
+      comment,
     })
 
     if (selectedRestaurant.value?.id === restaurantId) {
       showReviewForm.value = false
       reviewComment.value = ''
       reviewSuccess.value = 'Your review was posted!'
+
       await loadReviews(restaurantId)
     }
+
+    // Refresh card ratings and the current sorting order.
+    await loadRestaurants()
   } catch (err) {
     reviewFormError.value = getErrorMessage(
       err,
@@ -265,72 +310,85 @@ async function saveToPlaces() {
       saveSuccess.value = 'Saved to My Places!'
     }
   } catch (err) {
-    saveError.value = getErrorMessage(
-      err,
-      'Unable to save this restaurant.'
-    )
+    if (selectedRestaurant.value?.id === restaurantId) {
+      saveError.value = getErrorMessage(
+        err,
+        'Unable to save this restaurant.'
+      )
+    }
   } finally {
     savingPlace.value = false
   }
 }
 
-const showRestaurantForm = ref(false)
-const restaurantForm = ref(emptyRestaurant())
-const restaurantSubmitting = ref(false)
-const restaurantFormError = ref('')
-const deletingRestaurant = ref(false)
-const deleteFailure = ref(null)
-
 function emptyRestaurant() {
-  return { name: '', address: '', city: '', state: '', category: '',
-    description: '', phone: '', website: '' }
+  return {
+    name: '',
+    address: '',
+    city: '',
+    state: '',
+    zip_code: '',
+    category: '',
+    description: '',
+    phone_number: '',
+  }
 }
 
 async function submitRestaurant() {
-  if (!authStore.user || restaurantSubmitting.value) return
+  if (!authStore.user || restaurantSubmitting.value) {
+    return
+  }
 
   restaurantSubmitting.value = true
   restaurantFormError.value = ''
-  try {
-    const payload = { ...restaurantForm.value }
-    for (const field of ['description', 'phone', 'website']) {
-      if (!payload[field]) delete payload[field]
-    }
 
-    await APIService.addRestaurant(payload)
+  try {
+    await APIService.addRestaurant({
+      ...restaurantForm.value,
+    })
+
     restaurantForm.value = emptyRestaurant()
     showRestaurantForm.value = false
     clearFilters()
   } catch (err) {
-    restaurantFormError.value = getErrorMessage(err, 'Unable to add the restaurant.')
+    restaurantFormError.value = getErrorMessage(
+      err,
+      'Unable to add the restaurant.'
+    )
   } finally {
     restaurantSubmitting.value = false
   }
 }
 
-const canDeleteRestaurant = computed(() => {
-  const user = authStore.user
-  const restaurant = selectedRestaurant.value
-  return Boolean(user && restaurant &&
-    (user.is_superuser || restaurant.created_by === user.id))
-})
-
 async function deleteSelectedRestaurant() {
-  if (!canDeleteRestaurant.value || deletingRestaurant.value) return
+  if (!canDeleteRestaurant.value || deletingRestaurant.value) {
+    return
+  }
 
   const restaurant = selectedRestaurant.value
-  if (!window.confirm('Delete ' + restaurant.name + '?')) return
+
+  if (!window.confirm(`Delete ${restaurant.name}?`)) {
+    return
+  }
 
   deleteFailure.value = null
   deletingRestaurant.value = true
+
   try {
     await APIService.deleteRestaurant(restaurant.id)
-    if (selectedRestaurant.value?.id === restaurant.id) backToList()
+
+    if (selectedRestaurant.value?.id === restaurant.id) {
+      backToList()
+    }
+
     await loadRestaurants()
   } catch (err) {
     deleteFailure.value = {
       id: restaurant.id,
-      message: getErrorMessage(err, 'Unable to delete the restaurant.'),
+      message: getErrorMessage(
+        err,
+        'Unable to delete the restaurant.'
+      ),
     }
   } finally {
     deletingRestaurant.value = false
@@ -349,8 +407,10 @@ onMounted(async () => {
 
       openRestaurant(response.data)
     } catch (err) {
-      console.error('Unable to open restaurant:', err)
-      error.value = 'Unable to load restaurant details.'
+      error.value = getErrorMessage(
+        err,
+        'Unable to load restaurant details.'
+      )
     }
   }
 })
@@ -358,46 +418,131 @@ onMounted(async () => {
 
 <template>
   <section class="restaurant-page">
-
-    <!-- RESTAURANT LIST -->
     <template v-if="!selectedRestaurant">
-
       <div class="section-heading">
         <span class="eyebrow">EXPLORE & DISCOVER</span>
         <h2>Find your perfect spot</h2>
         <p>Great restaurants are waiting to be discovered.</p>
       </div>
 
+      <!-- ADD RESTAURANT -->
       <div v-if="authStore.user" class="restaurant-create">
-        <button type="button" :disabled="restaurantSubmitting"
-          @click="showRestaurantForm = !showRestaurantForm">
-          {{ showRestaurantForm ? 'Close form' : 'Add Restaurant' }}
+        <button
+          type="button"
+          :disabled="restaurantSubmitting"
+          @click="showRestaurantForm = !showRestaurantForm"
+        >
+          {{ showRestaurantForm ? 'Close Form' : 'Add Restaurant' }}
         </button>
-        <form v-if="showRestaurantForm" @submit.prevent="submitRestaurant">
-          <label>Name <input v-model.trim="restaurantForm.name" required /></label>
-          <label>Address <input v-model.trim="restaurantForm.address" required /></label>
-          <label>City <input v-model.trim="restaurantForm.city" required /></label>
-          <label>State <input v-model.trim="restaurantForm.state" required /></label>
-          <label>
-            Category
-            <select v-model="restaurantForm.category" required>
-              <option disabled value="">Select a category</option>
-              <option v-for="category in categories" :key="category.id" :value="category.id">
-                {{ category.name }}
-              </option>
-            </select>
-          </label>
-          <label>Description <textarea v-model.trim="restaurantForm.description"></textarea></label>
-          <label>Phone <input v-model.trim="restaurantForm.phone" type="tel" /></label>
-          <label>Website <input v-model.trim="restaurantForm.website" type="url" /></label>
-          <p v-if="restaurantFormError" role="alert">{{ restaurantFormError }}</p>
-          <button type="submit" :disabled="restaurantSubmitting || !categories.length">
-            {{ restaurantSubmitting ? 'Saving…' : 'Save Restaurant' }}
-          </button>
+
+        <form
+          v-if="showRestaurantForm"
+          @submit.prevent="submitRestaurant"
+        >
+          <fieldset :disabled="restaurantSubmitting">
+            <label>
+              Name
+              <input
+                v-model.trim="restaurantForm.name"
+                maxlength="200"
+                required
+              />
+            </label>
+
+            <label>
+              Address
+              <input
+                v-model.trim="restaurantForm.address"
+                maxlength="255"
+                required
+              />
+            </label>
+
+            <label>
+              City
+              <input
+                v-model.trim="restaurantForm.city"
+                maxlength="100"
+                required
+              />
+            </label>
+
+            <label>
+              State
+              <input
+                v-model.trim="restaurantForm.state"
+                maxlength="50"
+                required
+              />
+            </label>
+
+            <label>
+              ZIP Code
+              <input
+                v-model.trim="restaurantForm.zip_code"
+                maxlength="10"
+              />
+            </label>
+
+            <label>
+              Category
+              <select
+                v-model="restaurantForm.category"
+                required
+              >
+                <option disabled value="">
+                  Select a category
+                </option>
+
+                <option
+                  v-for="category in categories"
+                  :key="category.id"
+                  :value="category.id"
+                >
+                  {{ category.name }}
+                </option>
+              </select>
+            </label>
+
+            <label>
+              Description
+              <textarea
+                v-model.trim="restaurantForm.description"
+                rows="4"
+              ></textarea>
+            </label>
+
+            <label>
+              Phone
+              <input
+                v-model.trim="restaurantForm.phone_number"
+                type="tel"
+                maxlength="30"
+              />
+            </label>
+
+            <p v-if="restaurantFormError" role="alert">
+              {{ restaurantFormError }}
+            </p>
+
+            <button
+              type="submit"
+              :disabled="
+                restaurantSubmitting ||
+                !categories.length
+              "
+            >
+              {{
+                restaurantSubmitting
+                  ? 'Saving...'
+                  : 'Save Restaurant'
+              }}
+            </button>
+          </fieldset>
         </form>
       </div>
 
-      <!-- SEARCH -->
+      <!-- SEARCH AND SORT -->
       <form
         class="search-bar"
         @submit.prevent="loadRestaurants"
@@ -410,6 +555,23 @@ onMounted(async () => {
             type="search"
             placeholder="Search by name, city, or description..."
           />
+        </label>
+
+        <label class="sort-field">
+          <span>Sort By</span>
+
+          <select
+            v-model="sortOrder"
+            @change="loadRestaurants"
+          >
+            <option value="name,id">
+              Name: A–Z
+            </option>
+
+            <option value="-average_rating,-review_count,name,id">
+              Top Rating
+            </option>
+          </select>
         </label>
 
         <button type="submit">
@@ -425,12 +587,17 @@ onMounted(async () => {
         </button>
       </form>
 
-      <!-- CATEGORIES -->
-      <div class="category-filters">
+      <!-- CATEGORY FILTERS -->
+      <div
+        class="category-filters"
+        role="group"
+        aria-label="Filter by category"
+      >
         <button
           type="button"
           class="category-button"
           :class="{ active: selectedCategory === '' }"
+          :aria-pressed="selectedCategory === ''"
           @click="selectCategory('')"
         >
           All Restaurants
@@ -442,8 +609,9 @@ onMounted(async () => {
           type="button"
           class="category-button"
           :class="{
-            active: selectedCategory === category.id
+            active: selectedCategory === category.id,
           }"
+          :aria-pressed="selectedCategory === category.id"
           @click="selectCategory(category.id)"
         >
           {{ category.name }}
@@ -454,7 +622,6 @@ onMounted(async () => {
         {{ categoryError }}
       </p>
 
-      <!-- LOADING -->
       <div
         v-if="loading"
         class="empty-state"
@@ -464,7 +631,6 @@ onMounted(async () => {
         <p>Loading restaurants, please wait.</p>
       </div>
 
-      <!-- ERROR -->
       <div
         v-else-if="error"
         class="empty-state"
@@ -473,14 +639,13 @@ onMounted(async () => {
         <h3>Something went wrong</h3>
         <p>{{ error }}</p>
 
-        <button @click="loadRestaurants">
+        <button type="button" @click="loadRestaurants">
           Try Again
         </button>
       </div>
 
       <template v-else>
-
-        <p class="result-count">
+        <p class="result-count" role="status">
           {{ restaurants.length }}
           {{
             restaurants.length === 1
@@ -490,7 +655,6 @@ onMounted(async () => {
           found
         </p>
 
-        <!-- EMPTY RESTAURANTS -->
         <div
           v-if="restaurants.length === 0"
           class="empty-state"
@@ -499,10 +663,9 @@ onMounted(async () => {
 
           <p>
             Try a different search or clear your filters.
-            Restaurants may also need to be added in the backend.
           </p>
 
-          <button @click="clearFilters">
+          <button type="button" @click="clearFilters">
             Show All Restaurants
           </button>
         </div>
@@ -526,16 +689,28 @@ onMounted(async () => {
               {{ restaurant.name }}
             </span>
 
+            <span class="card-rating">
+              <template v-if="restaurant.review_count > 0">
+                ★ {{ formatRating(restaurant.average_rating) }} / 5
+                · {{ restaurant.review_count }}
+                {{
+                  restaurant.review_count === 1
+                    ? 'review'
+                    : 'reviews'
+                }}
+              </template>
+
+              <template v-else>
+                No ratings yet
+              </template>
+            </span>
+
             <span class="restaurant-meta">
-              {{ restaurant.city }},
-              {{ restaurant.state }}
+              {{ restaurant.city }}, {{ restaurant.state }}
             </span>
 
             <span class="category-label">
-              {{
-                restaurant.category_name ||
-                'Restaurant'
-              }}
+              {{ restaurant.category_name || 'Restaurant' }}
             </span>
 
             <span
@@ -546,14 +721,13 @@ onMounted(async () => {
             </span>
           </button>
         </div>
-
       </template>
     </template>
 
     <!-- RESTAURANT DETAILS -->
     <template v-else>
-
       <button
+        type="button"
         class="back-button"
         @click="backToList"
       >
@@ -561,42 +735,51 @@ onMounted(async () => {
       </button>
 
       <article class="details-card">
-
         <span class="category-label">
           {{ selectedRestaurant.category_name }}
         </span>
 
-        <h1>
-          {{ selectedRestaurant.name }}
-        </h1>
+        <h1>{{ selectedRestaurant.name }}</h1>
 
         <p class="address">
           {{ selectedRestaurant.address }},
           {{ selectedRestaurant.city }},
           {{ selectedRestaurant.state }}
+          {{ selectedRestaurant.zip_code }}
         </p>
 
-        <button v-if="canDeleteRestaurant" type="button"
-          :disabled="deletingRestaurant" @click="deleteSelectedRestaurant">
-          {{ deletingRestaurant ? 'Deleting…' : 'Delete Restaurant' }}
+        <p v-if="selectedRestaurant.phone_number" class="muted">
+          Phone: {{ selectedRestaurant.phone_number }}
+        </p>
+
+        <button
+          v-if="canDeleteRestaurant"
+          type="button"
+          :disabled="deletingRestaurant"
+          @click="deleteSelectedRestaurant"
+        >
+          {{
+            deletingRestaurant
+              ? 'Deleting...'
+              : 'Delete Restaurant'
+          }}
         </button>
-        <p v-if="deleteFailure?.id === selectedRestaurant.id" role="alert">
+
+        <p
+          v-if="deleteFailure?.id === selectedRestaurant.id"
+          role="alert"
+        >
           {{ deleteFailure.message }}
         </p>
 
-        <!-- RATING SUMMARY -->
         <p
           v-if="!reviewsLoading && !reviewsError"
           class="rating-summary"
         >
           <template v-if="averageRating">
-            {{ averageRating }} / 5
+            ★ {{ averageRating }} / 5
             · {{ reviews.length }}
-            {{
-              reviews.length === 1
-                ? 'review'
-                : 'reviews'
-            }}
+            {{ reviews.length === 1 ? 'review' : 'reviews' }}
           </template>
 
           <template v-else>
@@ -611,18 +794,15 @@ onMounted(async () => {
           }}
         </p>
 
-        <!-- ACTION BUTTONS -->
         <div class="detail-actions">
-
           <button
             v-if="!alreadyReviewed"
+            type="button"
             :disabled="
               reviewSubmitting ||
               reviewsLoading
             "
-            @click="
-              showReviewForm = !showReviewForm
-            "
+            @click="showReviewForm = !showReviewForm"
           >
             {{
               showReviewForm
@@ -631,8 +811,8 @@ onMounted(async () => {
             }}
           </button>
 
-          <!-- FIXED SAVE BUTTON -->
           <button
+            type="button"
             class="secondary-button"
             :disabled="
               savingPlace ||
@@ -643,20 +823,12 @@ onMounted(async () => {
             {{
               savingPlace
                 ? 'Saving...'
-                : (
-                    saveSuccess
-                      ? '♥ Saved'
-                      : '♡ Save to My Places'
-                  )
+                : (saveSuccess ? '♥ Saved' : '♡ Save to My Places')
             }}
           </button>
-
         </div>
 
-        <p
-          v-if="alreadyReviewed"
-          class="muted"
-        >
+        <p v-if="alreadyReviewed" class="muted">
           You have already reviewed this restaurant.
         </p>
 
@@ -686,23 +858,19 @@ onMounted(async () => {
 
         <!-- REVIEW FORM -->
         <form
-          v-if="
-            showReviewForm &&
-            !alreadyReviewed
-          "
+          v-if="showReviewForm && !alreadyReviewed"
           class="review-form"
           @submit.prevent="submitReview"
         >
           <h2>Share Your Experience</h2>
 
           <p>
-            Posting as
-            {{ authStore.user?.username }}
+            Posting as {{ authStore.user?.username }}
           </p>
 
-          <label>
+          <p class="review-label">
             How would you rate this restaurant?
-          </label>
+          </p>
 
           <div
             class="star-picker"
@@ -715,31 +883,16 @@ onMounted(async () => {
               type="button"
               class="star-button"
               :class="{
-                lit: star <= (
-                  hoveredRating ||
-                  reviewRating
-                )
+                lit: star <= (hoveredRating || reviewRating),
               }"
               :aria-label="`${star} stars`"
-              :aria-pressed="
-                reviewRating === star
-              "
+              :aria-pressed="reviewRating === star"
               :disabled="reviewSubmitting"
-              @mouseenter="
-                hoveredRating = star
-              "
-              @mouseleave="
-                hoveredRating = 0
-              "
-              @focus="
-                hoveredRating = star
-              "
-              @blur="
-                hoveredRating = 0
-              "
-              @click="
-                reviewRating = star
-              "
+              @mouseenter="hoveredRating = star"
+              @mouseleave="hoveredRating = 0"
+              @focus="hoveredRating = star"
+              @blur="hoveredRating = 0"
+              @click="reviewRating = star"
             >
               ★
             </button>
@@ -762,10 +915,7 @@ onMounted(async () => {
             required
           ></textarea>
 
-          <p
-            v-if="reviewFormError"
-            role="alert"
-          >
+          <p v-if="reviewFormError" role="alert">
             {{ reviewFormError }}
           </p>
 
@@ -780,30 +930,22 @@ onMounted(async () => {
             }}
           </button>
         </form>
-
       </article>
 
       <!-- COMMUNITY REVIEWS -->
       <section class="reviews-section">
         <h2>Community Reviews</h2>
 
-        <p
-          v-if="reviewsLoading"
-          role="status"
-        >
+        <p v-if="reviewsLoading" role="status">
           Loading reviews...
         </p>
 
-        <div
-          v-else-if="reviewsError"
-          role="alert"
-        >
+        <div v-else-if="reviewsError" role="alert">
           <p>{{ reviewsError }}</p>
 
           <button
-            @click="
-              loadReviews(selectedRestaurant.id)
-            "
+            type="button"
+            @click="loadReviews(selectedRestaurant.id)"
           >
             Try Again
           </button>
@@ -813,8 +955,7 @@ onMounted(async () => {
           v-else-if="reviews.length === 0"
           class="muted"
         >
-          No reviews yet. Be the first to share
-          your experience!
+          No reviews yet. Be the first to share your experience!
         </p>
 
         <div v-else class="reviews-list">
@@ -834,7 +975,7 @@ onMounted(async () => {
             </div>
 
             <p class="review-rating">
-              {{ review.rating }} / 5
+              ★ {{ review.rating }} / 5
             </p>
 
             <p class="review-comment">
@@ -843,13 +984,13 @@ onMounted(async () => {
           </article>
         </div>
       </section>
-
     </template>
   </section>
 </template>
 
 <style scoped>
 .restaurant-page {
+  width: 100%;
   max-width: 1180px;
   margin: auto;
   padding: 28px 24px 70px;
@@ -868,7 +1009,8 @@ p {
 
 button,
 input,
-textarea {
+textarea,
+select {
   font: inherit;
 }
 
@@ -893,9 +1035,26 @@ button:disabled {
 
 button:focus-visible,
 input:focus-visible,
-textarea:focus-visible {
+textarea:focus-visible,
+select:focus-visible {
   outline: 3px solid #d59a37;
   outline-offset: 3px;
+}
+
+input,
+textarea,
+select {
+  width: 100%;
+  min-width: 0;
+  padding: 13px;
+  background: white;
+  color: #512b25;
+  border: 1px solid #bda99b;
+  border-radius: 8px;
+}
+
+textarea {
+  resize: vertical;
 }
 
 .eyebrow {
@@ -918,8 +1077,34 @@ textarea:focus-visible {
   color: #735c50;
 }
 
-/* SEARCH */
+/* Add Restaurant */
+.restaurant-create {
+  margin-bottom: 20px;
+}
 
+.restaurant-create form {
+  max-width: 520px;
+  margin-top: 15px;
+}
+
+.restaurant-create fieldset {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  margin: 0;
+  padding: 22px;
+  background: #fffaf6;
+  border: 1px solid #eaded3;
+  border-radius: 16px;
+}
+
+.restaurant-create label {
+  display: grid;
+  gap: 7px;
+  font-weight: bold;
+}
+
+/* Search and Sort */
 .search-bar {
   display: flex;
   flex-wrap: wrap;
@@ -935,18 +1120,15 @@ textarea:focus-visible {
   display: grid;
   flex: 1;
   gap: 8px;
-  min-width: 220px;
+  min-width: 0;
+  flex-basis: 220px;
   font-weight: bold;
 }
 
-input,
-textarea {
-  width: 100%;
-  padding: 13px;
-  background: white;
-  color: #512b25;
-  border: 1px solid #bda99b;
-  border-radius: 8px;
+.sort-field {
+  display: grid;
+  gap: 8px;
+  font-weight: bold;
 }
 
 .secondary-button {
@@ -958,8 +1140,7 @@ textarea {
   color: white;
 }
 
-/* CATEGORIES */
-
+/* Categories */
 .category-filters {
   display: flex;
   flex-wrap: wrap;
@@ -980,13 +1161,16 @@ textarea {
   color: white;
 }
 
+.category-button:hover:not(:disabled) {
+  color: white;
+}
+
 .result-count,
 .muted {
   color: #735c50;
 }
 
-/* RESTAURANT CARDS */
-
+/* Restaurant Cards */
 .restaurant-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -999,6 +1183,7 @@ textarea {
   align-items: flex-start;
   gap: 13px;
   width: 100%;
+  min-width: 0;
   min-height: 190px;
   padding: 25px;
   background: white;
@@ -1006,10 +1191,11 @@ textarea {
   border: 1px solid #e1cfc3;
   border-radius: 17px;
   text-align: left;
+  overflow-wrap: anywhere;
   box-shadow: 0 8px 22px #52242e0d;
 }
 
-.restaurant-card:hover {
+.restaurant-card:hover:not(:disabled) {
   transform: translateY(-4px);
   background: #fffaf6;
   box-shadow: 0 18px 35px #52242e20;
@@ -1034,6 +1220,12 @@ textarea {
   color: #71372e;
 }
 
+.card-rating {
+  color: #956a32;
+  font-size: 14px;
+  font-weight: bold;
+}
+
 .restaurant-meta {
   color: #735c50;
   font-size: 14px;
@@ -1053,8 +1245,7 @@ textarea {
   line-height: 1.6;
 }
 
-/* EMPTY STATES */
-
+/* Empty States */
 .empty-state {
   padding: 55px 24px;
   background: #fffaf6;
@@ -1073,8 +1264,7 @@ textarea {
   color: #735c50;
 }
 
-/* RESTAURANT DETAILS */
-
+/* Restaurant Details */
 .back-button {
   margin-bottom: 24px;
   background: transparent;
@@ -1099,6 +1289,7 @@ textarea {
 .details-card h1 {
   margin: 18px 0;
   font-size: 38px;
+  overflow-wrap: anywhere;
 }
 
 .address,
@@ -1125,8 +1316,7 @@ textarea {
   margin-top: 25px;
 }
 
-/* REVIEW FORM */
-
+/* Review Form */
 .review-form {
   display: grid;
   gap: 14px;
@@ -1135,8 +1325,13 @@ textarea {
   border-top: 1px solid #e1cfc3;
 }
 
-.review-form label {
+.review-form label,
+.review-label {
   font-weight: bold;
+}
+
+.review-label {
+  margin-bottom: 0;
 }
 
 .star-picker {
@@ -1170,10 +1365,6 @@ textarea {
   font-weight: bold;
 }
 
-textarea {
-  resize: vertical;
-}
-
 .success-message {
   color: #28572b;
 }
@@ -1183,8 +1374,7 @@ textarea {
   font-weight: bold;
 }
 
-/* COMMUNITY REVIEWS */
-
+/* Community Reviews */
 .reviews-section {
   margin-top: 35px;
 }
@@ -1197,6 +1387,7 @@ textarea {
 .review-heading {
   display: flex;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 15px;
 }
 
@@ -1209,8 +1400,7 @@ textarea {
   color: #8c2222;
 }
 
-/* MOBILE */
-
+/* Mobile */
 @media (max-width: 760px) {
   .restaurant-list {
     grid-template-columns: 1fr;
@@ -1218,6 +1408,16 @@ textarea {
 
   .restaurant-page {
     padding: 20px 15px 50px;
+  }
+
+  .search-bar {
+    padding: 16px;
+  }
+
+  .search-field,
+  .sort-field {
+    width: 100%;
+    flex-basis: 100%;
   }
 
   .details-card,
@@ -1228,26 +1428,20 @@ textarea {
   .section-heading h2 {
     font-size: 25px;
   }
+
+  .details-card h1 {
+    font-size: 30px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   button {
     transition: none;
   }
-}
-.restaurant-create {
-  margin-bottom: 1rem;
-}
 
-.restaurant-create form {
-  display: grid;
-  gap: .75rem;
-  max-width: 32rem;
-  margin-top: .75rem;
-}
-
-.restaurant-create label {
-  display: grid;
-  gap: .25rem;
+  .restaurant-card:hover:not(:disabled),
+  .star-button:hover:not(:disabled) {
+    transform: none;
+  }
 }
 </style>
