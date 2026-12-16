@@ -23,6 +23,7 @@ const reviewsLoading = ref(false)
 const reviewsError = ref('')
 
 const showReviewForm = ref(false)
+const editingReviewId = ref(null)
 const reviewRating = ref(5)
 const hoveredRating = ref(0)
 const reviewComment = ref('')
@@ -184,6 +185,7 @@ function clearFilters() {
 
 function resetActions() {
   showReviewForm.value = false
+  editingReviewId.value = null
   reviewRating.value = 5
   hoveredRating.value = 0
   reviewComment.value = ''
@@ -192,6 +194,25 @@ function resetActions() {
   saveError.value = ''
   saveSuccess.value = ''
   deleteFailure.value = null
+}
+
+function editReview(review) {
+  if (review.user !== authStore.user?.id) return
+
+  editingReviewId.value = review.id
+  reviewRating.value = Number(review.rating)
+  reviewComment.value = review.comment
+  reviewFormError.value = ''
+  reviewSuccess.value = ''
+  showReviewForm.value = true
+}
+
+function cancelReview() {
+  showReviewForm.value = false
+  editingReviewId.value = null
+  reviewRating.value = 5
+  reviewComment.value = ''
+  reviewFormError.value = ''
 }
 
 function openRestaurant(restaurant) {
@@ -263,16 +284,27 @@ async function submitReview() {
   reviewSubmitting.value = true
 
   try {
-    await APIService.addReview({
-      restaurant: restaurantId,
-      rating: Number(reviewRating.value),
-      comment,
-    })
+    if (editingReviewId.value !== null) {
+      await APIService.updateReview(editingReviewId.value, {
+        rating: Number(reviewRating.value),
+        comment,
+      })
+    } else {
+      await APIService.addReview({
+        restaurant: restaurantId,
+        rating: Number(reviewRating.value),
+        comment,
+      })
+    }
 
     if (selectedRestaurant.value?.id === restaurantId) {
+      const wasEditing = editingReviewId.value !== null
       showReviewForm.value = false
+      editingReviewId.value = null
       reviewComment.value = ''
-      reviewSuccess.value = 'Your review was posted!'
+      reviewSuccess.value = wasEditing
+        ? 'Your review was updated!'
+        : 'Your review was posted!'
 
       await loadReviews(restaurantId)
     }
@@ -802,7 +834,7 @@ onMounted(async () => {
               reviewSubmitting ||
               reviewsLoading
             "
-            @click="showReviewForm = !showReviewForm"
+            @click="showReviewForm ? cancelReview() : showReviewForm = true"
           >
             {{
               showReviewForm
@@ -829,7 +861,7 @@ onMounted(async () => {
         </div>
 
         <p v-if="alreadyReviewed" class="muted">
-          You have already reviewed this restaurant.
+          You have already reviewed this restaurant. You can edit your review below.
         </p>
 
         <p
@@ -858,11 +890,11 @@ onMounted(async () => {
 
         <!-- REVIEW FORM -->
         <form
-          v-if="showReviewForm && !alreadyReviewed"
+          v-if="showReviewForm && (!alreadyReviewed || editingReviewId !== null)"
           class="review-form"
           @submit.prevent="submitReview"
         >
-          <h2>Share Your Experience</h2>
+          <h2>{{ editingReviewId !== null ? 'Edit Your Review' : 'Share Your Experience' }}</h2>
 
           <p>
             Posting as {{ authStore.user?.username }}
@@ -925,9 +957,12 @@ onMounted(async () => {
           >
             {{
               reviewSubmitting
-                ? 'Posting...'
-                : 'Submit Review'
+                ? 'Saving...'
+                : (editingReviewId !== null ? 'Save Changes' : 'Submit Review')
             }}
+          </button>
+          <button type="button" class="secondary-button" :disabled="reviewSubmitting" @click="cancelReview">
+            Cancel
           </button>
         </form>
       </article>
@@ -981,6 +1016,15 @@ onMounted(async () => {
             <p class="review-comment">
               {{ review.comment }}
             </p>
+            <button
+              v-if="authStore.user && review.user === authStore.user.id"
+              type="button"
+              class="secondary-button"
+              :disabled="reviewSubmitting"
+              @click="editReview(review)"
+            >
+              Edit Your Review
+            </button>
           </article>
         </div>
       </section>
