@@ -132,7 +132,13 @@ q
       { headers: this.getAuthHeaders() }
     )
   }
-
+  updateSavedRestaurantNote(id, privateNote) {
+    return axios.patch(
+      `${API_URL}/api/saved-restaurants/${id}/`,
+      { private_note: privateNote },
+      { headers: this.getAuthHeaders() }
+    )
+}
   deleteSavedRestaurant(id) {
     return axios.delete(`${API_URL}/api/saved-restaurants/${id}/`, {
       headers: this.getAuthHeaders(),

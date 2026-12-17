@@ -7,6 +7,14 @@
       <p>Keep your favorite restaurants close and plan your next visit.</p>
     </div>
 
+    <p v-if="successMessage" class="success-message" role="status">
+      {{ successMessage }}
+    </p>
+
+    <p v-if="actionError" class="error-message" role="alert">
+      {{ actionError }}
+    </p>
+
     <div v-if="loading" class="message">
       Loading your saved restaurants...
     </div>
@@ -14,7 +22,7 @@
     <div v-else-if="error" class="message">
       <h2>Something went wrong</h2>
       <p>{{ error }}</p>
-      <button @click="loadPlaces">Try Again</button>
+      <button type="button" @click="loadPlaces">Try Again</button>
     </div>
 
     <div v-else-if="places.length === 0" class="empty-state">
@@ -22,7 +30,7 @@
       <p>Explore restaurants and save the ones you love!</p>
 
       <router-link to="/restaurants" class="primary-button">
-        Explore Restaurants →
+        Explore Restaurants &rarr;
       </router-link>
     </div>
 
@@ -42,16 +50,15 @@
             <span class="category">
               {{ categoryName(place.restaurant) }}
             </span>
-
             <span class="heart" aria-label="Saved restaurant">
-              
+              &#9829;
             </span>
           </div>
 
           <h2>{{ restaurantName(place.restaurant) }}</h2>
 
           <p class="location">
-             {{ restaurantLocation(place.restaurant) }}
+            {{ restaurantLocation(place.restaurant) }}
           </p>
 
           <p class="description">
@@ -59,8 +66,31 @@
           </p>
 
           <span class="saved-label">
-            ✓ Saved to My Places
+            &#10003; Saved to My Places
           </span>
+
+          <div class="private-note-section">
+            <label :for="`note-${place.id}`">
+              My Private Note
+            </label>
+
+            <textarea
+              :id="`note-${place.id}`"
+              v-model="place.private_note"
+              placeholder="Write a private note about this restaurant..."
+              rows="3"
+              :disabled="savingNoteId === place.id"
+            ></textarea>
+
+            <button
+              type="button"
+              class="primary-button"
+              :disabled="savingNoteId !== null"
+              @click="saveNote(place)"
+            >
+              {{ savingNoteId === place.id ? 'Saving...' : 'Save Note' }}
+            </button>
+          </div>
 
           <div class="card-actions">
             <router-link
@@ -68,12 +98,13 @@
               :to="`/restaurants/${restaurantId(place.restaurant)}`"
               class="primary-button"
             >
-              View Restaurant →
+              View Restaurant &rarr;
             </router-link>
 
             <button
+              type="button"
               class="remove-button"
-              :disabled="removingId === place.id"
+              :disabled="removingId !== null"
               @click="removePlace(place)"
             >
               {{ removingId === place.id ? 'Removing...' : 'Remove' }}
@@ -92,23 +123,23 @@ import APIService from '../api/APIService'
 const places = ref([])
 const loading = ref(true)
 const error = ref('')
+const actionError = ref('')
+const successMessage = ref('')
 const removingId = ref(null)
+const savingNoteId = ref(null)
 
-// Get restaurant ID from either a number or object.
 function restaurantId(restaurant) {
   return typeof restaurant === 'object' && restaurant !== null
     ? restaurant.id
     : restaurant
 }
 
-// Display the restaurant name.
 function restaurantName(restaurant) {
   return typeof restaurant === 'object' && restaurant !== null
     ? restaurant.name || 'Restaurant'
     : 'Saved Restaurant'
 }
 
-// Display the restaurant location.
 function restaurantLocation(restaurant) {
   if (typeof restaurant !== 'object' || restaurant === null) {
     return 'Location unavailable'
@@ -119,7 +150,6 @@ function restaurantLocation(restaurant) {
     .join(', ') || restaurant.address || 'Location unavailable'
 }
 
-// Display the restaurant description.
 function restaurantDescription(restaurant) {
   if (typeof restaurant !== 'object' || restaurant === null) {
     return 'One of your saved restaurants.'
@@ -128,7 +158,6 @@ function restaurantDescription(restaurant) {
   return restaurant.description || 'A place worth visiting!'
 }
 
-// Display the restaurant category.
 function categoryName(restaurant) {
   if (typeof restaurant !== 'object' || restaurant === null) {
     return 'Restaurant'
@@ -143,10 +172,10 @@ function categoryName(restaurant) {
   return restaurant.category_name || 'Restaurant'
 }
 
-// Load saved restaurants.
 async function loadPlaces() {
   loading.value = true
   error.value = ''
+  actionError.value = ''
 
   try {
     const response = await APIService.getSavedRestaurants()
@@ -160,9 +189,13 @@ async function loadPlaces() {
 
     places.value = await Promise.all(
       savedPlaces.map(async (place) => {
+        const normalizedPlace = {
+          ...place,
+          private_note: place.private_note || '',
+        }
+
         const id = restaurantId(place.restaurant)
 
-        // Keep restaurant details if already available.
         if (
           !id ||
           (
@@ -171,23 +204,19 @@ async function loadPlaces() {
             place.restaurant.name
           )
         ) {
-          return place
+          return normalizedPlace
         }
 
         try {
           const restaurantResponse = await APIService.getRestaurant(id)
 
           return {
-            ...place,
+            ...normalizedPlace,
             restaurant: restaurantResponse.data,
           }
         } catch (err) {
-          console.error(
-            `Unable to load restaurant ${id}:`,
-            err
-          )
-
-          return place
+          console.error(`Unable to load restaurant ${id}:`, err)
+          return normalizedPlace
         }
       })
     )
@@ -199,13 +228,39 @@ async function loadPlaces() {
   }
 }
 
-// Remove a restaurant from My Places.
+async function saveNote(place) {
+  if (savingNoteId.value !== null) return
+
+  savingNoteId.value = place.id
+  successMessage.value = ''
+  actionError.value = ''
+
+  try {
+    const response = await APIService.updateSavedRestaurantNote(
+      place.id,
+      place.private_note || ''
+    )
+
+    place.private_note = response.data.private_note ?? ''
+    successMessage.value = 'Private note saved successfully!'
+  } catch (err) {
+    console.error('Unable to save private note:', err)
+    actionError.value = 'Unable to save your private note. Please try again.'
+  } finally {
+    savingNoteId.value = null
+  }
+}
+
 async function removePlace(place) {
+  if (removingId.value !== null) return
+
   if (!window.confirm('Remove this restaurant from My Places?')) {
     return
   }
 
   removingId.value = place.id
+  successMessage.value = ''
+  actionError.value = ''
 
   try {
     await APIService.deleteSavedRestaurant(place.id)
@@ -213,9 +268,13 @@ async function removePlace(place) {
     places.value = places.value.filter(
       item => item.id !== place.id
     )
+
+    successMessage.value =
+      'Restaurant removed from My Places successfully!'
   } catch (err) {
     console.error('Unable to remove restaurant:', err)
-    error.value = 'Could not remove the restaurant. Please try again.'
+    actionError.value =
+      'Could not remove the restaurant. Please try again.'
   } finally {
     removingId.value = null
   }
@@ -253,10 +312,27 @@ h1 {
   font-size: 17px;
 }
 
+.success-message {
+  padding: 14px 18px;
+  margin-bottom: 20px;
+  border-radius: 10px;
+  background: #e7f5eb;
+  color: #24643d;
+  font-weight: 700;
+}
+
+.error-message {
+  padding: 14px 18px;
+  margin-bottom: 20px;
+  border-radius: 10px;
+  background: #fde8e8;
+  color: #a12424;
+  font-weight: 700;
+}
+
 .collection-count {
   margin-bottom: 22px;
   font-weight: 700;
-  color: #71372e;
 }
 
 .places-grid {
@@ -296,13 +372,12 @@ h1 {
 
 .heart {
   font-size: 26px;
-  line-height: 1;
+  color: #a45a64;
 }
 
 .place-card h2 {
   margin: 24px 0 10px;
   font-size: 25px;
-  color: #71372e;
 }
 
 .location {
@@ -322,6 +397,38 @@ h1 {
   font-size: 13px;
   font-weight: 700;
   margin: 12px 0 20px;
+}
+
+.private-note-section {
+  margin: 20px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.private-note-section label {
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.private-note-section textarea {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #cba99b;
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 14px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.private-note-section textarea:focus {
+  outline: 2px solid #bd855c;
+  outline-offset: 2px;
+}
+
+.private-note-section button {
+  align-self: flex-start;
 }
 
 .card-actions {
@@ -366,7 +473,7 @@ h1 {
   background: #f2e7e5;
 }
 
-.remove-button:disabled {
+button:disabled {
   opacity: 0.6;
   cursor: wait;
 }
